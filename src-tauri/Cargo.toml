@@ -1,0 +1,62 @@
+[package]
+name = "desktop-template"
+version = "0.1.0"
+description = "Tauri v2 desktop application template"
+edition = "2021"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+name = "desktop_template_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+# Workaround: indexmap 1.9.3 是 no_std crate 且无默认 feature，has_std cfg 由
+# build.rs 探测 sysroot 得出（本机探测失败导致 schemars E0107）。
+# 显式开 std feature 走 CARGO_FEATURE_STD 快速路径修复。
+indexmap = { version = "1.9", features = ["std"] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 同上：普通依赖链（tauri-utils→schemars）也需 std 生效
+indexmap = { version = "1.9", features = ["std"] }
+# ── 截图 / 激活 / 图标库（移植自 txgxgj）──────────
+# windows 0.58 与移植源码 API 匹配（独立于 tauri 内部的 0.62，两版本可共存）
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
+    "Win32_NetworkManagement",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_System_WinRT_Direct3D11",
+    "Graphics_Capture",
+    "Graphics_DirectX_Direct3D11",
+    "Foundation",
+] }
+ureq = { version = "2", features = ["json"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico", "bmp", "gif", "webp"] }
+base64 = "0.22"
+anyhow = "1"
+thiserror = "1"
+parking_lot = "0.12"
+log = "0.4"
+
+[profile.release]
+# 发布包优化：体积优先
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
+panic = "abort"
