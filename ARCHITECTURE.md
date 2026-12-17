@@ -13,6 +13,7 @@
 | Windows 原生 | windows crate（截图/枚举/MAC） | 0.58（独立于 tauri 内部的 0.62，两版本共存） |
 | 激活 HTTP | ureq（阻塞式，超时 6s/8s） | 2.x |
 | 图像处理 | image（png/jpg/ico/bmp/gif/webp） | 0.25 |
+| 任务脚本 | Python（任务逻辑默认用 Python 写，不用 Rust） | ≥ 3.8（PATH `python` / `py -3` / 便携包自带 `python\`） |
 
 **一句话架构**：React 页面通过 Tauri IPC（`invoke` command + `listen` 事件）驱动 Rust 六大模块，Rust 侧经 windows crate 直接操作 Win32/WinRT，抓帧与图片以 PNG base64 过 IPC，文件操作（图标库）在 Rust 侧完成。
 
@@ -28,7 +29,7 @@
                 │ invoke("command", args) → Result<T, String>│ listen("event")
 ┌───────────────▼────────────────────────────────────────────▼───────────────┐
 │                            Rust (tauri Builder)                            │
-│  task.rs          任务骨架：后台线程 + AtomicBool stop + 生命周期事件        │
+│  task.rs          任务调度壳：按轮启动 python scripts/tasks/*.py + AtomicBool stop + 事件│
 │  activation.rs    激活码：MAC 绑定 / 解绑 / 查询（HTTP → 激活服务）          │
 │  windows_enum.rs  EnumWindows + EnumProcesses（前台/后台窗口与进程）        │
 │  capture.rs       截图调度（Wgc 失败自动降级 BitBlt）+ BGRA→PNG→base64      │
@@ -47,7 +48,7 @@
 
 | command | 参数 | 返回 | 模块 |
 |---|---|---|---|
-| `task_start` | `mode: String, count: u32` | `Result<(), String>` | task |
+| `task_start` | `mode: String, count: u32`（mode → `scripts/tasks/*.py`） | `Result<(), String>` | task |
 | `task_stop` | — | `()` | task |
 | `activation_bind` | `code, prevCode` | `ActivationInfo {remaining, mac}` | activation |
 | `activation_unbind` | `code` | `Result<(), String>` | activation |
@@ -57,6 +58,7 @@
 | `icons_list` | — | `{dir, entries: IconEntry[]}` | icon_library |
 | `icons_import` | `source: String` | `ImportReport` | icon_library |
 | `icons_dedupe` | — | `DedupeReport` | icon_library |
+| `icons_delete` | `rels: Vec<String>` | `DeleteReport {removed, failed, bytes, errors}`（只删库内图片，拒绝越界路径，删后清理空目录） | icon_library |
 | `icon_thumb` | `path` | `{width, height, data_url}`（≤128 缩略） | icon_library |
 | `icon_full` | `path` | `{width, height, data_url}`（≤1600） | icon_library |
 | `icons_reveal` | `path: String \| null` | `()`（explorer /select） | icon_library |
@@ -67,10 +69,34 @@
 |---|---|---|
 | `backend-ready` | `string` | setup 完成时 |
 | `task-started` | `string`（mode） | 后台任务线程启动 |
-| `task-progress` | `{mode, current, total}` | 每轮完成 |
+| `task-progress` | `{mode, current, total}` | 每轮脚本成功结束 |
+| `task-log` | `{mode, level: info\|warn, text}` | Python 脚本 stdout/stderr 每行 |
 | `task-record` | `{mode, status: success\|interrupted\|failed, message}` | 任务结束（终态，同时复位 running） |
 
 **新增 command 三步**：Rust 写 `#[tauri::command]` → `lib.rs` 的 `generate_handler!` 注册 → 前端 `types.ts` 加 DTO。对齐类型问题多了可上 tauri-specta 自动生成绑定。
+
+### 任务脚本协议（Python，默认不用 Rust 写脚本）
+
+| 模式 | 脚本 |
+|---|---|
+| 任务A | `scripts/tasks/task_a.py` |
+| 任务B | `scripts/tasks/task_b.py` |
+| 一键执行 | `scripts/tasks/all.py`（依次 subprocess 调用 task_a.py / task_b.py） |
+
+- 调用：`python <script> <轮次,1起> <总轮数>`，cwd 为脚本目录；另有环境变量 `TASK_MODE / TASK_ROUND / TASK_TOTAL / TASK_SCRIPTS_DIR`
+- 退出码 0 = 成功（继续下一轮）；非 0 = 失败（`task-record` 记 `failed`，后续轮次不跑）
+- stdout 每行 → `task-log`(info)；stderr 每行 → `task-log`(warn)
+- 停止 = `taskkill /PID <pid> /T /F`，记录 `interrupted`
+- 脚本查找：环境变量 `TASK_SCRIPTS_DIR` → exe 所在目录及上级 6 层内的 `scripts/tasks/` → 当前目录 / 上级目录
+- Python 查找：环境变量 `PYTHON` → exe 同级 `python\python.exe` / `runtime\python.exe`（便携包自带）→ PATH `python` → `py -3`
+- 新增任务：加 `scripts/tasks/xxx.py` + `task.rs` 的 `script_for_mode` 映射 + 前端模式名
+
+## 3.5 便携包（免安装）
+
+完整步骤见根目录 [便携包打包.md](便携包打包.md)。要点：
+
+- `lib.rs` 的 `setup_portable_webview2()`：启动时若 exe 同级存在 `WebView2\msedgewebview2.exe`，设 `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` 指向它（走 WebView2 固定版本运行时，不依赖系统 WebView2）；否则回退系统运行时
+- `task.rs` 的 `portable_python_paths()`：优先用 exe 同级 `python\python.exe`（嵌入式 Python），免装 Python
 
 ## 4. 目录结构
 
@@ -87,7 +113,9 @@ desktop-template/
 │   ├── capabilities/       # Tauri 权限模型
 │   ├── tauri.conf.json     # 窗口/打包/WebView2 安装模式
 │   └── icons/              # 全套应用图标
-├── scripts/make_placeholder_icon.py
+├── scripts/
+│   ├── make_placeholder_icon.py   # 生成白底黑字 Z 图标（icon.png + public/favicon.png，需 Pillow）
+│   └── tasks/              # Python 任务脚本（task_a.py / task_b.py / all.py）
 ├── setup-env.ps1           # MSVC 环境注入
 ├── ARCHITECTURE.md         # 本文件
 └── README.md               # 使用说明与固化约定
@@ -100,8 +128,9 @@ desktop-template/
 | Node.js | ≥ 20（验证过 22 / 24） | 官网安装即可 |
 | Rust 工具链 | stable（验证过 1.98） | rustup 安装，默认 msvc target |
 | **MSVC Build Tools** | VS2022 或 Build Tools，勾选「使用 C++ 的桌面开发」 | 链接 link.exe；非开发者终端启动的会话需先跑 `setup-env.ps1` 注入 INCLUDE/LIB |
-| WebView2 Runtime | Win11 自带；Win10 若缺装 Evergreen Runtime | 打包模式见 `tauri.conf.json` → `bundle.windows.webviewInstallMode` |
+| WebView2 Runtime | Win11 自带；Win10 若缺装 Evergreen Runtime | 打包模式见 `tauri.conf.json` → `bundle.windows.webviewInstallMode`；便携包可带 `WebView2\` 固定版本运行时（见 3.5） |
 | Windows 版本 | ≥ Win10 1803（WGC 要求） | 不满足时截图方式选 BitBlt 仍可用 |
+| Python | ≥ 3.8 | 任务脚本运行环境；便携包用自带 `python\`（嵌入式）；否则 PATH `python` / `py -3`，或环境变量 `PYTHON` |
 
 前端依赖在 `package.json`（npm install 自动解析），Rust 依赖在 `src-tauri/Cargo.toml`（cargo 自动解析），无需手工固定版本。
 

@@ -4,11 +4,13 @@ Tauri v2 + React 19 + TypeScript 桌面应用模板。开箱即用的能力与�
 
 ## 能力清单
 
-- **任务面板**（txgxgj 风格暗色 UI）：子页签 + 一键执行 + 执行记录三态（成功/中断/失败）；Rust 侧通用任务骨架（`task.rs`：后台线程 + stop flag + task-started/progress/record 事件回报），F9 全局热键
+- **任务面板**（txgxgj 风格暗色 UI）：子页签 + 一键执行 + 执行记录三态（成功/中断/失败）；**任务逻辑一律写 Python 脚本**（`scripts/tasks/*.py`），Rust 侧 `task.rs` 只做调度：按轮次启动 `python` 子进程 + stop flag + task-started/progress/log/record 事件回报；F9 全局热键
 - **截图方式**（移植自 txgxgj）：窗口/进程枚举（前台+后台）→ 固定 WGC 抓客户区（失败自动降级 BitBlt）→ PNG base64 前端预览；`windows_enum.rs` / `capture.rs` / `wgc.rs`
-- **图标库**（移植自 txgxgj，去掉 Unity 解包）：扫描来源目录图片入库（内容哈希去重）→ 缩略图网格（IntersectionObserver 懒加载）→ 大图浮层 → 打开文件位置；`icon_library.rs`（库目录 = exe 旁 `icon_library/`）
+- **交互方式**：只保留 `PostMessage`（后台消息）和 `PyDirect`（前台点击，默认）；Genshin / ForegroundPostMessage / OK / PyInput 已删除（`HomePage.tsx` → `INTERACTION_METHODS`，localStorage 里旧值自动纠回默认 PyDirect）
+- **图标库**（移植自 txgxgj，去掉 Unity 解包）：扫描来源目录图片入库（内容哈希去重）→ 缩略图网格（IntersectionObserver 懒加载）→ 大图浮层 → 打开文件位置；**单击多选 / Shift 连选 / Ctrl+A 全选，右键菜单（查看大图、打开文件位置、删除），Delete 键删除所选**（删除带确认框，Rust 侧 `icons_delete` 只删库目录内图片，拒绝 `..`/绝对路径/库外符号链接，删后清理空目录，逐个返回失败原因）；`icon_library.rs`（库目录 = exe 旁 `icon_library/`）
 - **激活码体系**（移植自 txgxgj）：MAC 绑定 + 剩余时长校验 + 409 冲突自动换绑 + 启动自动激活 + 未激活锁定截图/任务；`activation.rs`（服务地址常量 `BASE` 在文件顶部，自行部署后端后修改）；激活码持久化在前端 localStorage
 - **即关即退**：关闭窗口 = 进程退出（全部后台线程随进程回收）；`RunEvent::Exit` 挂点预留优雅清理
+- **不弹控制台窗口**：`src-tauri/src/main.rs` 用 `#![windows_subsystem = "windows"]`（debug 构建同样生效，启动只出 GUI；debug 的 println!/eprintln! 不再有窗口显示，日志看前端「日志」页）
 - **capabilities 权限模型**：插件权限统一在 `src-tauri/capabilities/default.json` 追加
 - **发布优化**：`[profile.release]` 已配 lto / opt-level="s" / strip，体积优先
 
@@ -16,7 +18,7 @@ Tauri v2 + React 19 + TypeScript 桌面应用模板。开箱即用的能力与�
 
 | 模块 | 职责 | 关键依赖 |
 |---|---|---|
-| `task.rs` | 通用任务执行骨架（线程 + 事件） | — |
+| `task.rs` | Python 任务脚本调度器（按轮启动 python 子进程 + 事件回报） | std::process |
 | `activation.rs` | 激活码 bind/unbind/query + MAC | ureq, windows(IpHelper) |
 | `windows_enum.rs` | 窗口/进程枚举 | windows(ProcessStatus) |
 | `capture.rs` | 截图调度 + BitBlt + PNG 编码 | image, base64 |
@@ -76,6 +78,18 @@ git tag pre-<功能名>-<日期>   # 例: pre-cleanup-20260910
 
 Rust 侧代码（含 `include_str!` 内嵌资源）改动后必须重新编译；仅前端 UI 改动在 dev 模式下 Vite 热更新即可。
 
+### 6. 任务脚本用 Python（默认不用 Rust 写脚本）
+
+- 任务逻辑一律放 `scripts/tasks/*.py`：`任务A → task_a.py`、`任务B → task_b.py`、`一键执行 → all.py`（内部依次调用子任务脚本）
+- 调用约定：`python <script> <轮次,1起> <总轮数>`，cwd = 脚本目录；环境变量 `TASK_MODE / TASK_ROUND / TASK_TOTAL / TASK_SCRIPTS_DIR`
+- 退出码 0 = 成功；非 0 = 失败（执行记录记 `failed`，后续轮次不再执行）
+- `print` 每行 → 日志页 info；`stderr` 每行 → 日志页 warn
+- Python 查找顺序：环境变量 `PYTHON` → exe 同级 `python\python.exe`（便携包自带）→ `runtime\python.exe` → PATH 中 `python` → `py -3`；脚本目录查找：环境变量 `TASK_SCRIPTS_DIR` → exe 所在目录及上级 6 层内的 `scripts/tasks/` → 当前目录
+- 「一键执行」的勾选默认**全不勾**（`App.tsx` 的 `DEFAULT_CONFIG.checks`）；一个都没勾时开始运行会提示「请先勾选至少一个任务」
+- 停止运行：`taskkill /PID <pid> /T /F` 立即终止子进程
+- 加新任务：写 `scripts/tasks/xxx.py` → `task.rs` 的 `script_for_mode` 加一条映射 → 前端模式名对齐
+- **便携包**（免安装、自带 WebView2 固定版本运行时 + Python 嵌入式运行时）的打包步骤见 [便携包打包.md](便携包打包.md)
+
 ## 模板裁剪指引
 
 | 不需要 | 移除方式 |
@@ -101,11 +115,16 @@ desktop-template/
 │   ├── tauri.conf.json     # 应用配置（窗口/打包/WebView2）
 │   └── icons/              # 应用图标
 ├── scripts/                # 辅助脚本
+│   └── tasks/              # Python 任务脚本（task_a.py / task_b.py / all.py）
 ├── setup-env.ps1           # MSVC 环境注入
+├── 便携包打包.md           # 便携包（自带 WebView2 + Python）打包步骤
 └── package.json
 ```
 
 ## 换图标
 
-1. 准备 1024x1024 PNG 放到 `src-tauri/icons/icon.png`（或直接跑 `python scripts/make_placeholder_icon.py`）
-2. `npm run tauri icon src-tauri/icons/icon.png` 生成全套 ico/icns/png
+当前应用图标是白底黑字的大写 Z（`src-tauri/icons/` 全套 + 顶栏 logo + `public/favicon.png` 均统一为此样式）。
+
+1. 重新生成默认 Z 图标：`python scripts/make_placeholder_icon.py`（需 Pillow；会写 `src-tauri/icons/icon.png` 与 `public/favicon.png`）
+2. 换成别的图标：拿 1024x1024 PNG 覆盖 `src-tauri/icons/icon.png`，再 `npm run tauri icon src-tauri/icons/icon.png` 生成全套 ico/icns/png
+3. exe 内嵌图标走 Windows 资源编译，改完图标需 `cargo clean -p desktop-template` 再 `npx tauri build --debug --no-bundle` 才会刷新任务栏/标题栏图标

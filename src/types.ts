@@ -66,6 +66,14 @@ export interface DedupeReportDto {
   bytes: number;
 }
 
+/** icons_delete 的返回：成功/失败明细 */
+export interface DeleteReportDto {
+  removed: number;
+  failed: number;
+  bytes: number;
+  errors: string[];
+}
+
 export interface ImagePayload {
   width: number;
   height: number;

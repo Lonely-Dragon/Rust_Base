@@ -33,6 +33,10 @@ export default function TasksPage({ config, onConfigChange, records, running, ac
       onToast("warn", "激活码未通过校验，请先在顶部完成激活");
       return;
     }
+    if (count === 0) {
+      onToast("warn", "请先勾选至少一个任务");
+      return;
+    }
     try {
       await invoke("task_start", { mode, count });
     } catch (err) {
@@ -57,7 +61,10 @@ export default function TasksPage({ config, onConfigChange, records, running, ac
 
       {mode === "一键执行" && (
         <div className="card">
-          <p className="hint">一键按顺序执行勾选的任务，每个任务各记一条执行记录；次数与各任务页签共用同一配置。</p>
+          <p className="hint">
+            一键按顺序执行勾选的任务，每个任务各记一条执行记录；次数与各任务页签共用同一配置。
+            任务逻辑是 Python 脚本（scripts/tasks/all.py，内部依次调用 task_a.py / task_b.py）。
+          </p>
           <div style={{ marginTop: 12 }}>
             <span className="field-label">执行内容</span>
             <div style={{ marginTop: 6 }}>
@@ -111,7 +118,9 @@ export default function TasksPage({ config, onConfigChange, records, running, ac
       {mode !== "一键执行" && (
         <div className="card">
           <p className="hint">
-            执行「{mode}」请点击下方「开始运行」；右上角「开始运行」按钮同样生效。停止会在当前一轮结束后不再开下一轮。
+            执行「{mode}」请点击下方「开始运行」；右上角「开始运行」按钮同样生效。
+            任务逻辑是 Python 脚本：<code>scripts/tasks/{mode === "任务A" ? "task_a.py" : "task_b.py"}</code>；
+            停止会立即终止正在运行的脚本。
           </p>
           <div className="exec-row" style={{ marginTop: 12 }}>
             <span className="field-label exec-label">执行次数</span>
@@ -155,7 +164,7 @@ export default function TasksPage({ config, onConfigChange, records, running, ac
         <span className="field-label">执行记录</span>
         <div className="record-list" style={{ marginTop: 10 }}>
           {records.length === 0 ? (
-            <div className="empty-tip">暂无执行记录，点「开始运行」体验任务骨架（模拟执行，每轮约 0.9 秒）</div>
+            <div className="empty-tip">暂无执行记录，点「开始运行」执行 Python 任务脚本（scripts/tasks/*.py，每轮约 0.6 秒）</div>
           ) : (
             records.map((r) => (
               <div className="record-item" key={r.id}>

@@ -299,6 +299,153 @@ pub fn dedupe_library() -> DedupeReport {
     report
 }
 
+// ---------- 删除 -----------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct DeleteReport {
+    /// 成功删除的文件数。
+    pub removed: usize,
+    /// 删除失败的数量（不存在 / 越界路径 / 被占用等）。
+    pub failed: usize,
+    /// 释放的空间（字节）。
+    pub bytes: u64,
+    /// 每个失败项的原因（只保留前若干条，避免 IPC 过大）。
+    pub errors: Vec<String>,
+}
+
+impl DeleteReport {
+    #[allow(dead_code)]
+    pub fn text(&self) -> String {
+        if self.failed == 0 {
+            format!("删除 {} 个（{}）", self.removed, human_size(self.bytes))
+        } else {
+            format!(
+                "删除 {} 个（{}），失败 {} 个",
+                self.removed,
+                human_size(self.bytes),
+                self.failed
+            )
+        }
+    }
+}
+
+/// 在图标库根目录 `root` 下删除 `rels` 指定的图片。
+/// 可靠性要点：
+/// - 只接受相对路径，拒绝 `..`、根路径、盘符前缀；
+/// - canonicalize 后再校验仍落在库目录内，符号链接/联接指向库外也不会误删；
+/// - 只删图片文件，目录一律不删；
+/// - 单个失败不影响其它项，失败原因逐条返回。
+pub fn delete_in(root: &Path, rels: &[String]) -> DeleteReport {
+    let mut report = DeleteReport::default();
+    let root_canon = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+
+    for rel in rels {
+        let Some(target) = resolve_in_library(root, &root_canon, rel) else {
+            report.failed += 1;
+            if report.errors.len() < 8 {
+                report.errors.push(format!("无效的图标路径：{rel}"));
+            }
+            continue;
+        };
+        let meta = match std::fs::metadata(&target) {
+            Ok(meta) => meta,
+            Err(_) => {
+                report.failed += 1;
+                if report.errors.len() < 8 {
+                    report.errors.push(format!("文件不存在（可能已被删除）：{rel}"));
+                }
+                continue;
+            }
+        };
+        if !meta.is_file() {
+            report.failed += 1;
+            if report.errors.len() < 8 {
+                report.errors.push(format!("不是文件，已跳过：{rel}"));
+            }
+            continue;
+        }
+        if !is_image(&target) {
+            report.failed += 1;
+            if report.errors.len() < 8 {
+                report.errors.push(format!("不是图片文件，已跳过：{rel}"));
+            }
+            continue;
+        }
+        match std::fs::remove_file(&target) {
+            Ok(_) => {
+                report.removed += 1;
+                report.bytes += meta.len();
+            }
+            Err(err) => {
+                report.failed += 1;
+                if report.errors.len() < 8 {
+                    report.errors.push(format!("{rel}：{err}"));
+                }
+            }
+        }
+    }
+
+    prune_empty_dirs(root, &root_canon);
+    report
+}
+
+/// 把 `rel` 解析成图标库内的真实路径；越界或非法返回 None。
+fn resolve_in_library(root: &Path, root_canon: &Path, rel: &str) -> Option<PathBuf> {
+    if rel.trim().is_empty() {
+        return None;
+    }
+    let rel_path = Path::new(rel);
+    if rel_path.is_absolute() {
+        return None;
+    }
+    use std::path::Component;
+    if rel_path.components().any(|c| {
+        matches!(
+            c,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
+        return None;
+    }
+    let joined = root.join(rel_path);
+    let canon = std::fs::canonicalize(&joined).ok()?;
+    if !canon.starts_with(root_canon) {
+        return None;
+    }
+    Some(canon)
+}
+
+/// 删除后清理图标库里变空的子目录（库根目录本身不删）。
+fn prune_empty_dirs(root: &Path, root_canon: &Path) {
+    fn walk(dir: &Path) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path);
+            }
+        }
+        let empty = std::fs::read_dir(dir)
+            .map(|mut it| it.next().is_none())
+            .unwrap_or(false);
+        if empty {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() && std::fs::canonicalize(&path).map(|p| p != root_canon).unwrap_or(false)
+        {
+            walk(&path);
+        }
+    }
+}
+
+/// 删除图标库里的指定文件（`rels` 为 icons_list 返回的 rel）。
+pub fn delete_files(rels: &[String]) -> DeleteReport {
+    delete_in(&library_dir(), rels)
+}
+
 // ---------- Tauri commands ----------
 
 #[derive(Serialize)]
@@ -347,6 +494,12 @@ pub fn icons_dedupe() -> DedupeReport {
     dedupe_library()
 }
 
+/// 删除选中的图标（支持多选）。返回成功/失败明细，前端据此提示并刷新。
+#[tauri::command]
+pub fn icons_delete(rels: Vec<String>) -> DeleteReport {
+    delete_files(&rels)
+}
+
 /// 缩略图（等比缩到最长边 128，小图保持原尺寸）
 #[tauri::command]
 pub fn icon_thumb(path: String) -> Result<ImagePayload, String> {
@@ -381,4 +534,60 @@ pub fn icons_reveal(path: Option<String>) -> Result<(), String> {
         .spawn()
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_lib(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.png"), b"12345").unwrap();
+        std::fs::write(dir.join("sub").join("b.png"), b"123").unwrap();
+        std::fs::write(dir.join("keep.txt"), b"x").unwrap();
+        dir
+    }
+
+    #[test]
+    fn delete_removes_selected_files_and_prunes_empty_dirs() {
+        let dir = temp_lib("rust_base_icon_delete_test");
+        let report = delete_in(
+            &dir,
+            &["a.png".to_string(), "sub\\b.png".to_string()],
+        );
+        assert_eq!(report.removed, 2, "两个图片都应删除: {:?}", report.errors);
+        assert_eq!(report.failed, 0);
+        assert_eq!(report.bytes, 8);
+        assert!(!dir.join("a.png").exists());
+        assert!(!dir.join("sub").exists(), "空子目录应被清理");
+        assert!(dir.join("keep.txt").exists(), "非图片文件不应被删除");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_rejects_paths_outside_library() {
+        let dir = temp_lib("rust_base_icon_delete_guard_test");
+        let outside = std::env::temp_dir().join("rust_base_icon_outside.png");
+        std::fs::write(&outside, b"zz").unwrap();
+
+        let report = delete_in(
+            &dir,
+            &[
+                "..\\rust_base_icon_outside.png".to_string(),
+                outside.to_string_lossy().to_string(),
+                "missing.png".to_string(),
+                "keep.txt".to_string(),
+                "sub".to_string(),
+            ],
+        );
+        assert_eq!(report.removed, 0);
+        assert_eq!(report.failed, 5);
+        assert!(outside.exists(), "库外文件绝不能被删除");
+        assert!(dir.join("keep.txt").exists(), "非图片文件不应被删除");
+        assert!(dir.join("sub").is_dir(), "目录不应被删除");
+        let _ = std::fs::remove_file(&outside);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

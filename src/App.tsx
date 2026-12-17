@@ -27,7 +27,7 @@ const now = () => new Date().toLocaleTimeString("zh-CN", { hour12: false });
 const DEFAULT_CONFIG: TaskConfig = {
   mode: "一键执行",
   counts: { taskA: 2, taskB: 1 },
-  checks: { taskA: true, taskB: true },
+  checks: { taskA: false, taskB: false },
 };
 
 const ACTIVATION_KEY = "activation_code";
@@ -73,6 +73,11 @@ export default function App() {
       }),
       listen<{ mode: string; current: number; total: number }>("task-progress", (e) => {
         pushLog("info", `「${e.payload.mode}」进度 ${e.payload.current}/${e.payload.total}`);
+      }),
+      // Python 任务脚本的 stdout/stderr 逐行输出
+      listen<{ mode: string; level: string; text: string }>("task-log", (e) => {
+        const level = e.payload.level === "error" ? "error" : e.payload.level === "warn" ? "warn" : "info";
+        pushLog(level, `[${e.payload.mode}] ${e.payload.text}`);
       }),
       listen<{ mode: string; status: string; message: string }>("task-record", (e) => {
         setRecords((r) =>

@@ -19,7 +19,7 @@ const CAPTURE_METHODS: [CaptureMethod, string][] = [
   ["BitBlt", "BitBlt — GetDC + BitBlt，兼容性最好"],
 ];
 
-/// 交互方式候选（txgxgj 原始六项，label/hint 对应 panel_interact）
+/// 交互方式：只保留 PostMessage 与 PyDirect（Genshin / ForegroundPostMessage / OK / PyInput 已删除）
 const INTERACTION_METHODS: { id: string; label: string; hint: string }[] = [
   {
     id: "PostMessage",
@@ -30,26 +30,6 @@ const INTERACTION_METHODS: { id: string; label: string; hint: string }[] = [
     id: "PyDirect",
     label: "PyDirect — 前台点击（推荐）",
     hint: "真实鼠标点击，兼容性最好；会移动鼠标并需要窗口可见",
-  },
-  {
-    id: "Genshin",
-    label: "Genshin — 后台 Unity",
-    hint: "支持部分 Unity 应用的后台点击",
-  },
-  {
-    id: "ForegroundPostMessage",
-    label: "ForegroundPostMessage — 半后台",
-    hint: "SetCursorPos 移动鼠标到屏幕坐标后发送消息",
-  },
-  {
-    id: "Ok",
-    label: "OK 框架 — 后台动态命中",
-    hint: "按坐标动态挑选子窗口 PostMessage；需以管理员启动",
-  },
-  {
-    id: "PyInput",
-    label: "PyInput — 前台点击",
-    hint: "子进程调用 pynput 做真实前台点击；需以管理员启动",
   },
 ];
 
@@ -71,9 +51,13 @@ export default function HomePage({ activated, onToast }: Props) {
   const [method, setMethod] = useState<CaptureMethod>(
     () => (localStorage.getItem(METHOD_KEY) as CaptureMethod | null) ?? "Wgc",
   );
-  const [interaction, setInteraction] = useState<string>(
-    () => localStorage.getItem(INTERACTION_KEY) ?? "PyDirect",
-  );
+  // 交互方式只有 PostMessage / PyDirect；localStorage 里旧版残留的其它值一律纠回默认 PyDirect
+  const [interaction, setInteraction] = useState<string>(() => {
+    const saved = localStorage.getItem(INTERACTION_KEY);
+    const id = INTERACTION_METHODS.some((m) => m.id === saved) ? (saved as string) : "PyDirect";
+    if (saved !== id) localStorage.setItem(INTERACTION_KEY, id);
+    return id;
+  });
 
   function chooseMethod(m: CaptureMethod) {
     setMethod(m);
@@ -232,7 +216,7 @@ export default function HomePage({ activated, onToast }: Props) {
           </div>
         </div>
 
-        {/* 交互方式卡：txgxgj 原始六项 */}
+        {/* 交互方式卡：只保留 PostMessage / PyDirect */}
         <div className="card">
           <h3 className="card-title">选择交互方式</h3>
           <div className="method-list">

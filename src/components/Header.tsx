@@ -51,7 +51,7 @@ export default function Header({
 
   return (
     <header className="header">
-      <div className="avatar">🛠️</div>
+      <div className="avatar">Z</div>
       <span className="app-title">Desktop Template</span>
 
       {/* 激活区（移植自 txgxgj header） */}
